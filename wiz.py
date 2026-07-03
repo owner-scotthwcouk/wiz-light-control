@@ -1,11 +1,6 @@
+# app.py
 import streamlit as st
-import asyncio
-import sys
-import threading
-from pywizlight import wizlight, PilotBuilder, discovery
-
-if sys.platform == 'win32':
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+import requests
 
 if "devices" not in st.session_state:
     st.session_state.devices = {}
@@ -15,6 +10,8 @@ if "logs" not in st.session_state:
     st.session_state.logs = []
 if "saved_scenes" not in st.session_state:
     st.session_state.saved_scenes = {}
+if "api_url" not in st.session_state:
+    st.session_state.api_url = ""
 
 BUILT_IN_SCENES = {
     "Party": {"mode": "Flash", "speed": 0.5, "brightness": 255, "colors": ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff"]},
@@ -30,144 +27,88 @@ def hex_to_rgb(hex_color):
     hex_color = hex_color.lstrip('#')
     return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
 
-async def run_discovery():
-    messages = ["Starting WiZ device discovery on broadcast space 192.168.1.255..."]
-    found_ips = set()
-    try:
-        bulbs = await discovery.discover_lights(broadcast_space="192.168.1.255")
-        if bulbs:
-            messages.append(f"Broadcast successful. Found {len(bulbs)} bulb(s).")
-            for bulb in bulbs:
-                found_ips.add(bulb.ip)
-                messages.append(f"Discovered bulb at IP: {bulb.ip}")
-        else:
-            messages.append("WARNING: No bulbs found via broadcast.")
-    except Exception as e:
-        messages.append(f"FAILED: Exception during broadcast discovery: {e}")
-    
-    return found_ips, messages
-
-async def control_light(ip_address: str, state: bool, brightness: int, rgb: tuple):
-    messages = []
-    target_state = 'ON' if state else 'OFF'
-    messages.append(f"Sending command to {ip_address}: Power {target_state}")
-    
-    try:
-        light = wizlight(ip_address)
-        
-        if not state:
-            await light.turn_off()
-            messages.append(f"SUCCESS: {ip_address} powered OFF.")
-        else:
-            pilot_payload = PilotBuilder(brightness=brightness, rgb=rgb)
-            await light.turn_on(pilot_payload)
-            messages.append(f"SUCCESS: {ip_address} powered ON with applied settings.")
-            
-        await asyncio.sleep(0.5)
-        
-    except Exception as e:
-        messages.append(f"FAILED: Command to {ip_address} dropped. Exception: {e}")
-        
-    return messages
-
-def stop_scene(ip):
-    if f"scene_stop_{ip}" in st.session_state:
-        st.session_state[f"scene_stop_{ip}"].set()
-
-def scene_thread_runner(ip, colors, mode, speed, brightness, stop_event):
-    async def custom_sleep(duration):
-        if duration <= 0: return False
-        steps = max(1, int(duration / 0.1))
-        for _ in range(steps):
-            if stop_event.is_set(): return True
-            await asyncio.sleep(duration / steps)
-        return False
-
-    async def _loop():
-        light = wizlight(ip)
-        rgb_colors = [hex_to_rgb(c) for c in colors]
-        num_colors = len(rgb_colors)
-        color_index = 0
-        
-        while not stop_event.is_set():
-            current_rgb = rgb_colors[color_index]
-            
-            if mode == "Flash":
-                await light.turn_on(PilotBuilder(brightness=brightness, rgb=current_rgb))
-                if await custom_sleep(speed): break
-                color_index = (color_index + 1) % num_colors
-                
-            elif mode == "Fade":
-                next_index = (color_index + 1) % num_colors
-                next_rgb = rgb_colors[next_index]
-                
-                r1, g1, b1 = current_rgb
-                r2, g2, b2 = next_rgb
-                
-                steps = max(10, int(speed * 10))
-                sleep_time = speed / steps
-                
-                for i in range(1, steps + 1):
-                    if stop_event.is_set(): break
-                    r = int(r1 + (r2 - r1) * (i / steps))
-                    g = int(g1 + (g2 - g1) * (i / steps))
-                    b = int(b1 + (b2 - b1) * (i / steps))
-                    
-                    await light.turn_on(PilotBuilder(brightness=brightness, rgb=(r, g, b)))
-                    if await custom_sleep(sleep_time): break
-                    
-                color_index = next_index
-
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    loop.run_until_complete(_loop())
-    loop.close()
-
-def start_scene(ip, colors, mode, speed, brightness):
-    stop_scene(ip)
-    stop_event = threading.Event()
-    st.session_state[f"scene_stop_{ip}"] = stop_event
-    thread = threading.Thread(target=scene_thread_runner, args=(ip, colors, mode, speed, brightness, stop_event))
-    thread.start()
-    st.session_state[f"scene_thread_{ip}"] = thread
-
 def apply_light_settings(ip):
-    stop_scene(ip)
     state = st.session_state[f"state_{ip}"]
     brightness = st.session_state[f"bright_{ip}"]
     color_hex = st.session_state[f"color_{ip}"]
     rgb_val = hex_to_rgb(color_hex)
     
-    logs = asyncio.run(control_light(ip, state, brightness, rgb_val))
-    st.session_state[f"status_{ip}"] = logs
+    try:
+        requests.post(f"{st.session_state.api_url}/control", json={
+            "ip": ip,
+            "state": state,
+            "brightness": brightness,
+            "rgb": rgb_val
+        })
+        st.session_state[f"status_{ip}"] = [f"SUCCESS: Settings applied to {ip}"]
+    except Exception as e:
+        st.session_state[f"status_{ip}"] = [f"FAILED: Relay communication error. {e}"]
+
+def start_cloud_scene(ip, colors, mode, speed, brightness):
+    try:
+        requests.post(f"{st.session_state.api_url}/scene/start", json={
+            "ip": ip,
+            "colors": colors,
+            "mode": mode,
+            "speed": speed,
+            "brightness": brightness
+        })
+        st.session_state[f"status_{ip}"] = [f"SUCCESS: Started {mode} scene on {ip}"]
+    except Exception as e:
+        st.session_state[f"status_{ip}"] = [f"FAILED: Relay communication error. {e}"]
+
+def stop_cloud_scene(ip):
+    try:
+        requests.post(f"{st.session_state.api_url}/scene/stop", json={"ip": ip})
+        st.session_state[f"status_{ip}"] = [f"SUCCESS: Stopped scene on {ip}"]
+    except Exception as e:
+        st.session_state[f"status_{ip}"] = [f"FAILED: Relay communication error. {e}"]
 
 def preview_scene_color(ip, color_key, bright_key):
-    stop_scene(ip)
     color_hex = st.session_state[color_key]
     rgb_val = hex_to_rgb(color_hex)
     brightness = st.session_state.get(bright_key, 128)
     
-    logs = asyncio.run(control_light(ip, state=True, brightness=brightness, rgb=rgb_val))
-    st.session_state[f"status_{ip}"] = logs
+    try:
+        requests.post(f"{st.session_state.api_url}/control", json={
+            "ip": ip,
+            "state": True,
+            "brightness": brightness,
+            "rgb": rgb_val
+        })
+    except Exception:
+        pass
 
 def update_device_name(ip):
     st.session_state.devices[ip] = st.session_state[f"name_input_{ip}"]
 
-
 st.set_page_config(page_title="WiZ Light Controller", layout="wide")
 st.title("WiZ Light Controller")
+
+api_url = st.text_input("Local Relay ngrok URL (e.g., https://xyz.ngrok-free.app)", value=st.session_state.api_url)
+st.session_state.api_url = api_url.rstrip('/')
+
+if not st.session_state.api_url:
+    st.warning("Please provide your ngrok URL to establish a connection to your home network.")
+    st.stop()
 
 st.header("1. Discovery")
 
 if st.button("Discover Devices"):
-    with st.spinner("Scanning network..."):
-        ips, logs = asyncio.run(run_discovery())
-        st.session_state.discovered_ips.update(ips)
-        st.session_state.logs = logs
-        
-        for ip in ips:
-            if ip not in st.session_state.devices:
-                st.session_state.devices[ip] = f"Light_{ip.replace('.', '_')}"
+    with st.spinner("Scanning network via local relay..."):
+        try:
+            res = requests.get(f"{st.session_state.api_url}/discover")
+            if res.status_code == 200:
+                ips = res.json().get("ips", [])
+                st.session_state.discovered_ips.update(ips)
+                st.session_state.logs = [f"SUCCESS: Found {len(ips)} devices via relay."]
+                for ip in ips:
+                    if ip not in st.session_state.devices:
+                        st.session_state.devices[ip] = f"Light_{ip.replace('.', '_')}"
+            else:
+                st.session_state.logs = [f"FAILED: Relay returned {res.status_code}"]
+        except Exception as e:
+            st.session_state.logs = [f"FAILED: Connection to relay failed. Check if ngrok is running. {e}"]
 
 if st.session_state.logs:
     with st.expander("View Discovery Logs"):
@@ -176,10 +117,8 @@ if st.session_state.logs:
                 st.success(log)
             elif "FAILED" in log or "Exception" in log:
                 st.error(log)
-            elif "WARNING" in log:
-                st.warning(log)
             else:
-                st.text(log)
+                st.info(log)
 
 st.divider()
 
@@ -209,10 +148,10 @@ else:
                     st.write("")
                     if st.button("Play Built-in", key=f"play_builtin_{ip}"):
                         sc_data = BUILT_IN_SCENES[selected_builtin]
-                        start_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
+                        start_cloud_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
                 
                 if st.button("Stop Scene", key=f"stop_builtin_{ip}"):
-                    stop_scene(ip)
+                    stop_cloud_scene(ip)
                     
                 st.divider()
                 st.markdown("**Custom Scene Builder**")
@@ -240,9 +179,9 @@ else:
                 
                 cb_cols = st.columns(2)
                 if cb_cols[0].button("Start Custom Scene", key=f"start_custom_{ip}"):
-                    start_scene(ip, selected_colors, scene_mode, scene_speed, scene_bright)
+                    start_cloud_scene(ip, selected_colors, scene_mode, scene_speed, scene_bright)
                 if cb_cols[1].button("Stop Custom Scene", key=f"stop_custom_{ip}"):
-                    stop_scene(ip)
+                    stop_cloud_scene(ip)
                     
                 st.divider()
                 st.markdown("**Save & Load Custom Scenes**")
@@ -274,7 +213,7 @@ else:
                         st.write("")
                         if st.button("Play Saved", key=f"play_saved_{ip}"):
                             sc_data = st.session_state.saved_scenes[load_scene]
-                            start_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
+                            start_cloud_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
                     with l_col3:
                         st.write("")
                         st.write("")
