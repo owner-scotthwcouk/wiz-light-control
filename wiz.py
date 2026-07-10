@@ -1,3 +1,4 @@
+# app.py
 import streamlit as st
 import os
 from typing import Any
@@ -27,6 +28,8 @@ if "logs" not in st.session_state:
     st.session_state.logs = []
 if "saved_scenes" not in st.session_state:
     st.session_state.saved_scenes = {}
+if "api_url" not in st.session_state:
+    st.session_state.api_url = ""
 
 BUILT_IN_SCENES = {
     "Party": {"mode": "Flash", "speed": 0.5, "brightness": 255, "colors": ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff"]},
@@ -90,9 +93,7 @@ def start_scene(ip, colors, mode, speed, brightness):
     })
     if error:
         st.session_state[f"status_{ip}"] = [f"FAILED: {error}"]
-
 def apply_light_settings(ip):
-    stop_scene(ip)
     state = st.session_state[f"state_{ip}"]
     brightness = st.session_state[f"bright_{ip}"]
     color_hex = st.session_state[f"color_{ip}"]
@@ -102,7 +103,6 @@ def apply_light_settings(ip):
     st.session_state[f"status_{ip}"] = logs
 
 def preview_scene_color(ip, color_key, bright_key):
-    stop_scene(ip)
     color_hex = st.session_state[color_key]
     rgb_val = hex_to_rgb(color_hex)
     brightness = st.session_state.get(bright_key, 128)
@@ -113,9 +113,15 @@ def preview_scene_color(ip, color_key, bright_key):
 def update_device_name(ip):
     st.session_state.devices[ip] = st.session_state[f"name_input_{ip}"]
 
-
 st.set_page_config(page_title="WiZ Light Controller", layout="wide")
 st.title("WiZ Light Controller")
+
+api_url = st.text_input("Local Relay ngrok URL (e.g., https://xyz.ngrok-free.app)", value=st.session_state.api_url)
+st.session_state.api_url = api_url.rstrip('/')
+
+if not st.session_state.api_url:
+    st.warning("Please provide your ngrok URL to establish a connection to your home network.")
+    st.stop()
 
 st.header("1. Discovery")
 
@@ -136,10 +142,8 @@ if st.session_state.logs:
                 st.success(log)
             elif "FAILED" in log or "Exception" in log:
                 st.error(log)
-            elif "WARNING" in log:
-                st.warning(log)
             else:
-                st.text(log)
+                st.info(log)
 
 st.divider()
 
@@ -169,10 +173,10 @@ else:
                     st.write("")
                     if st.button("Play Built-in", key=f"play_builtin_{ip}"):
                         sc_data = BUILT_IN_SCENES[selected_builtin]
-                        start_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
+                        start_cloud_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
                 
                 if st.button("Stop Scene", key=f"stop_builtin_{ip}"):
-                    stop_scene(ip)
+                    stop_cloud_scene(ip)
                     
                 st.divider()
                 st.markdown("**Custom Scene Builder**")
@@ -200,9 +204,9 @@ else:
                 
                 cb_cols = st.columns(2)
                 if cb_cols[0].button("Start Custom Scene", key=f"start_custom_{ip}"):
-                    start_scene(ip, selected_colors, scene_mode, scene_speed, scene_bright)
+                    start_cloud_scene(ip, selected_colors, scene_mode, scene_speed, scene_bright)
                 if cb_cols[1].button("Stop Custom Scene", key=f"stop_custom_{ip}"):
-                    stop_scene(ip)
+                    stop_cloud_scene(ip)
                     
                 st.divider()
                 st.markdown("**Save & Load Custom Scenes**")
@@ -234,7 +238,7 @@ else:
                         st.write("")
                         if st.button("Play Saved", key=f"play_saved_{ip}"):
                             sc_data = st.session_state.saved_scenes[load_scene]
-                            start_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
+                            start_cloud_scene(ip, sc_data["colors"], sc_data["mode"], sc_data["speed"], sc_data["brightness"])
                     with l_col3:
                         st.write("")
                         st.write("")
