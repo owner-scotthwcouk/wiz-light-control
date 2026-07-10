@@ -29,7 +29,7 @@ if "logs" not in st.session_state:
 if "saved_scenes" not in st.session_state:
     st.session_state.saved_scenes = {}
 if "api_url" not in st.session_state:
-    st.session_state.api_url = ""
+    st.session_state.api_url = RELAY_URL
 
 BUILT_IN_SCENES = {
     "Party": {"mode": "Flash", "speed": 0.5, "brightness": 255, "colors": ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff"]},
@@ -46,12 +46,13 @@ def hex_to_rgb(hex_color):
     return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
 
 def relay_request(method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str | None]:
-    if not RELAY_URL or not RELAY_API_KEY:
+    relay_url = st.session_state.get("api_url", RELAY_URL).rstrip("/")
+    if not relay_url or not RELAY_API_KEY:
         return None, "Relay is not configured. Set RELAY_URL and RELAY_API_KEY in Streamlit secrets."
     try:
         response = requests.request(
             method,
-            f"{RELAY_URL}{path}",
+            f"{relay_url}{path}",
             json=payload,
             headers={
                 "X-API-Key": RELAY_API_KEY,

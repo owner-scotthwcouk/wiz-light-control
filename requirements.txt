@@ -1,3 +1,4 @@
+pywizlight
 streamlit
 fastapi
 uvicorn
